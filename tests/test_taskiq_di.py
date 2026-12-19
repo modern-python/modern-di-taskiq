@@ -1,10 +1,11 @@
+import asyncio
 import logging
 import re
 import typing
 
 import pytest
 from modern_di import Container, Group, Scope, providers
-from taskiq import InMemoryBroker
+from taskiq import InMemoryBroker, TaskiqMessage
 
 from modern_di_taskiq import FromDI, setup_di
 from tests.dependencies import Dependencies, DependentCreator, SimpleCreator
@@ -156,3 +157,56 @@ async def test_from_di_without_setup_di_raises_clear_runtime_error() -> None:
     assert result.is_err is True
     assert isinstance(result.error, RuntimeError)
     assert re.search(r"setup_di\(broker, container\)", str(result.error))
+
+
+async def test_concurrent_tasks_keep_their_context_and_finalize_on_success_and_error() -> None:
+    finalized: list[SimpleCreator] = []
+    resolved: dict[str, tuple[SimpleCreator, str]] = {}
+    barrier = asyncio.Barrier(2)
+
+    class Resources(Group):
+        resource = providers.Factory(
+            SimpleCreator,
+            scope=Scope.REQUEST,
+            kwargs={"dep1": "task"},
+            cache=providers.CacheSettings(finalizer=finalized.append),
+        )
+
+    broker = InMemoryBroker()
+    setup_di(broker, Container(groups=[Resources]))
+
+    @broker.task
+    async def work(
+        label: str,
+        resource: typing.Annotated[SimpleCreator, FromDI(Resources.resource)],
+        message: typing.Annotated[TaskiqMessage, FromDI(TaskiqMessage)],
+    ) -> str:
+        resolved[label] = (resource, message.task_id)
+        await asyncio.wait_for(barrier.wait(), timeout=5)
+        if label == "fail":
+            msg = "task failure"
+            raise ValueError(msg)
+        return label
+
+    await broker.startup()
+    try:
+        success, failure = await asyncio.gather(
+            work.kiq("success"),  # ty: ignore[no-matching-overload]
+            work.kiq("fail"),  # ty: ignore[no-matching-overload]
+        )
+        success_result, failure_result = await asyncio.gather(success.wait_result(), failure.wait_result())
+    finally:
+        await broker.shutdown()
+
+    assert success_result.is_err is False
+    assert success_result.return_value == "success"
+    assert isinstance(failure_result.error, ValueError)
+    successful_resource, successful_id = resolved["success"]
+    failed_resource, failed_id = resolved["fail"]
+    assert successful_id == success.task_id
+    assert failed_id == failure.task_id
+    assert successful_id != failed_id
+    assert successful_resource is not failed_resource
+    assert len(finalized) == 2  # noqa: PLR2004
+    assert any(resource is successful_resource for resource in finalized)
+    assert any(resource is failed_resource for resource in finalized)

@@ -1,7 +1,9 @@
 import collections.abc
+from importlib.metadata import version
 
 import pytest
 from modern_di import Container, Group, Scope, providers
+from packaging.version import Version
 from taskiq import AsyncBroker, BrokerMessage, InMemoryBroker, TaskiqEvents, TaskiqMiddleware, TaskiqState
 
 from modern_di_taskiq import setup_di
@@ -56,9 +58,22 @@ def _register_user_code(broker: AsyncBroker, container: Container, events: list[
     broker.add_middlewares(UserMiddleware(container, events, f"{label} middleware"))
 
 
-async def test_root_closes_after_all_shutdown_handlers_and_middlewares() -> None:
+@pytest.mark.parametrize(
+    "broker_type",
+    [
+        StubBroker,
+        pytest.param(
+            InMemoryBroker,
+            marks=pytest.mark.skipif(
+                Version(version("taskiq")) < Version("0.13"),
+                reason="InMemoryBroker invokes middleware lifecycle hooks starting in Taskiq 0.13",
+            ),
+        ),
+    ],
+)
+async def test_root_closes_after_all_shutdown_handlers_and_middlewares(broker_type: type[AsyncBroker]) -> None:
     events: list[str] = []
-    broker = StubBroker()
+    broker = broker_type()
     container = _container(events)
     _register_user_code(broker, container, events, "before")
     setup_di(broker, container)

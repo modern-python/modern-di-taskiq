@@ -29,6 +29,8 @@ Usage example: [examples/](https://github.com/modern-python/modern-di-taskiq/tre
 uv add modern-di-taskiq      # or: pip install modern-di-taskiq
 ```
 
+Supports Taskiq 0.11.8 through 0.13.x and modern-di 4.2 or later in the 4.x series.
+
 ## Usage
 
 `setup_di` stores the container on `broker.state` and opens it on `WORKER_STARTUP`. At shutdown it closes the container after every `WORKER_SHUTDOWN` handler and every middleware `shutdown()`, so your shutdown code can still resolve `Scope.APP` dependencies and their finalizers run last. `FromDI` resolves a provider (or type) into a task parameter through a taskiq dependency, which builds a `Scope.REQUEST` child container for the task and closes it when the task finishes. No per-task decorator is needed.
@@ -73,7 +75,7 @@ async def greet(
     return greeter.greet(name)
 ```
 
-The `WORKER_STARTUP`/`WORKER_SHUTDOWN` events fire when the broker's worker process starts and stops, so a script that calls tasks directly (like `InMemoryBroker` in a test) must drive the container lifecycle itself, for example with `async with broker: ...`. Providers resolve synchronously, but the per-task `Scope.REQUEST` child is closed with `close_async()`, so REQUEST-scoped providers can have async finalizers. `taskiq.TaskiqMessage` is resolvable within DI via the pre-built `taskiq_message_provider` context provider.
+The `WORKER_STARTUP`/`WORKER_SHUTDOWN` events fire when the broker's worker process starts and stops, so a script that calls tasks directly (like `InMemoryBroker` in a test) must drive the container lifecycle itself, for example by calling `await broker.startup()` before tasks and `await broker.shutdown()` afterwards. Providers resolve synchronously, but the per-task `Scope.REQUEST` child is closed with `close_async()`, so REQUEST-scoped providers can have async finalizers. `taskiq.TaskiqMessage` is resolvable within DI via the pre-built `taskiq_message_provider` context provider.
 
 ### Sharing a container
 
